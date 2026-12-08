@@ -106,6 +106,12 @@ textarea.input{resize:vertical;min-height:44px}
 .hint{color:var(--muted);font-size:13.5px;margin-top:3px}
 .last{font-size:13.5px;color:var(--muted);margin-top:4px;font-variant-numeric:tabular-nums}
 .last b{color:var(--text);font-weight:600}
+.best{display:flex;gap:6px;align-items:baseline;flex-wrap:wrap;margin-top:6px;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.best:empty{display:none}
+.best b{color:var(--text);font-weight:750;font-size:15.5px;letter-spacing:-.01em}
+.best .lbl{text-transform:uppercase;letter-spacing:.05em;font-weight:700;font-size:11px}
+.best .pr{background:var(--good);color:#fff;text-transform:uppercase;letter-spacing:.05em;font-weight:800;font-size:11px;padding:2px 7px;border-radius:99px}
+.best .was{font-size:12.5px}
 button.last{display:flex;width:100%;gap:6px;align-items:baseline;text-align:left;background:none;border:0;padding:4px 0 0;font:inherit;font-size:13.5px;color:var(--muted)}
 button.last .grow{flex:1}
 button.last .more{color:var(--accent);font-weight:700;font-size:13px}
@@ -265,6 +271,52 @@ function historyOfExercise(name, excludeId, limit){
   return out;
 }
 function setsLine(ex){ return performedSets(ex).map(s => `<b>${s.weight !== "" && s.weight != null ? esc(s.weight) : "BW"}×${esc(s.reps)}</b>`).join(" · "); }
+/** Compare two logged sets: heavier wins, then more reps. Bodyweight sets rank below any weighted set. */
+function betterSet(a, b){
+  const aw = a.weight == null ? -1 : a.weight, bw = b.weight == null ? -1 : b.weight;
+  return aw > bw || (aw === bw && a.reps > b.reps);
+}
+/** Heaviest set of an exercise. routineId limits it to one routine; null searches every routine. */
+function bestSetFor(name, routineId, excludeId){
+  const n = norm(name); if (!n) return null;
+  let best = null;
+  db.workouts.forEach(w => {
+    if (w.id === excludeId) return;
+    if (routineId && w.routineId !== routineId) return;
+    w.exercises.forEach(ex => {
+      if (norm(ex.name) !== n) return;
+      performedSets(ex).forEach(s => {
+        const c = {weight: num(s.weight), reps: num(s.reps) || 0, date: w.date};
+        if (!best || betterSet(c, best)) best = c;
+      });
+    });
+  });
+  return best;
+}
+/** The best set logged so far in the workout on screen. */
+function bestSetToday(w, ei){
+  let best = null;
+  performedSets(w.exercises[ei]).forEach(s => {
+    const c = {weight: num(s.weight), reps: num(s.reps) || 0};
+    if (!best || betterSet(c, best)) best = c;
+  });
+  return best;
+}
+function bestLabel(b){ return b.weight == null ? `${b.reps} reps` : `${fmtNum(b.weight)} ${UNIT} × ${b.reps}`; }
+/** The "best to beat" line under each exercise: this routine's top set, or the previous routine's if the block is new. */
+function bestLineHTML(w, ei){
+  const ex = w.exercises[ei];
+  const inRoutine = bestSetFor(ex.name, w.routineId, w.id);
+  const today = bestSetToday(w, ei);
+  const prior = inRoutine || bestSetFor(ex.name, null, w.id);
+  if (today && (!inRoutine || betterSet(today, inRoutine))) {
+    return `<span class="pr">New best</span> <b>${esc(bestLabel(today))}</b>` +
+      (prior ? ` <span class="was">was ${esc(bestLabel(prior))}</span>` : "");
+  }
+  if (inRoutine) return `<span class="lbl">Best this routine</span> <b>${esc(bestLabel(inRoutine))}</b>`;
+  if (prior) return `<span class="lbl">Previous best</span> <b>${esc(bestLabel(prior))}</b>`;
+  return "";
+}
 function newWorkoutFromTemplate(tpl){
   return {
     id: uid(), templateId: tpl ? tpl.id : null, name: tpl ? tpl.name : "Workout",
@@ -614,7 +666,8 @@ VIEWS.routines = () => {
   let h = `<div class="top"><h1>Routines</h1><button class="iconbtn" data-act="newroutine">+ New</button></div>`;
   if (!r) {
     h += `<div class="card"><div class="empty"><b>No routine yet</b>Create your 8–12 week routine, then add the workout days inside it.</div>
-      <div class="pad" style="padding-top:0"><div class="btns"><button class="btn" data-act="newroutine">Create a routine</button></div></div></div>`;
+      <div class="pad" style="padding-top:0"><div class="btns"><button class="btn" data-act="newroutine">Create a routine</button>
+      <button class="btn secondary" data-act="import">Import a routine from Mac</button></div></div></div>`;
     return h;
   }
   const days = daysOf(r.id);
@@ -626,7 +679,8 @@ VIEWS.routines = () => {
   h += days.length ? `<div class="card">${days.map((t, i) => dayEditRow(t, i, days.length)).join("")}</div>`
     : `<div class="card"><div class="empty" style="padding:20px">No workout days yet — add Day 1 below.</div></div>`;
   h += `<div class="btns"><button class="btn secondary" data-act="newday">+ Add workout day</button>
-    <button class="btn secondary" data-act="sendroutine" data-id="${r.id}">Send routine to iPhone</button></div>`;
+    <button class="btn secondary" data-act="sendroutine" data-id="${r.id}">Send routine to iPhone</button>
+    <button class="btn secondary" data-act="import">Import a routine</button></div>`;
   const past = otherRoutines();
   if (past.length) h += `<div class="section-title">Past routines</div><div class="card">${past.map(p => {
     const n = daysOf(p.id).length, done = db.workouts.filter(w => w.routineId === p.id && w.status === "done").length;
@@ -735,6 +789,7 @@ function exerciseHTML(w, ex, ei){
     <div class="ex-name"><h3>${esc(ex.name) || "Exercise"}</h3><button class="tool" data-act="exmenu" data-ei="${ei}" aria-label="Exercise options">•••</button></div>
     ${ex.hint || ex.target ? `<div class="hint">${ex.target ? "Target " + esc(ex.target) + " reps" : ""}${ex.hint && ex.target ? " · " : ""}${esc(ex.hint)}</div>` : ""}
     ${lastLine}
+    <div class="best" data-best="${ei}">${bestLineHTML(w, ei)}</div>
     <div class="sets"><div class="set-h"><span>Set</span><span>${UNIT}</span><span>Reps</span><span></span></div>
     ${ex.sets.map((s, i) => setRowHTML(w, ex, ei, s, i)).join("")}</div>
     <div class="ex-actions"><button data-act="addset" data-ei="${ei}">+ Add set</button></div>
@@ -797,6 +852,7 @@ function refreshExercise(ei){
     row.querySelector('[data-f="weight"]').placeholder = ph.wt;
     row.querySelector('[data-f="reps"]').placeholder = ph.rp;
   });
+  const bestEl = card.querySelector(".best"); if (bestEl) bestEl.innerHTML = bestLineHTML(w, ei);
   const c = $("#setcount"); if (c) c.textContent = totalSets(w);
 }
 function logSet(ei, si){
@@ -923,8 +979,8 @@ async function sendRoutine(routine){
   const code = transferCode(routine, tpls);
   const r = await sheet({title: `Send “${routine.name}” to iPhone`,
     html: `<p>${tpls.length} workout day${tpls.length === 1 ? "" : "s"} will go across.</p>
-      <p><b>Copy code</b> — then on your iPhone open Lift Log › Routines › ••• › Import, and Paste. (Works when your Mac and iPhone share an Apple ID with Handoff on.)</p>
-      <p><b>Save file</b> — AirDrop it or save to iCloud Drive, then choose it from Import › Choose file.</p>`,
+      <p><b>Copy code</b> — then on your iPhone open Lift Log, go to the <b>Routines</b> tab, tap <b>Import a routine</b> and then <b>Paste</b>. (Works when your Mac and iPhone share an Apple ID with Handoff on.)</p>
+      <p><b>Save file</b> — AirDrop it or save to iCloud Drive, then tap <b>Import a routine</b> on the iPhone and choose <b>Choose file</b>.</p>`,
     buttons: [{label: "Copy code", value: "copy"}, {label: "Save file", cls: "secondary", value: "file"}, {label: "Cancel", cls: "ghost", value: null}]});
   if (r === "copy") copyText(code, "Code copied — paste it on your iPhone");
   if (r === "file") shareOrDownload(`LiftLog-${safeName(routine.name)}.json`, JSON.stringify(JSON.parse(b64decode(code.slice(9))), null, 1), "application/json");
@@ -983,11 +1039,13 @@ const ACTIONS = {
       {label: "Rename", cls: "secondary", value: "rename"},
       ...(isCur ? [] : [{label: "Make this my current routine", cls: "secondary", value: "current"}]),
       {label: "Send to iPhone", cls: "secondary", value: "send"},
+      {label: "Import a routine", cls: "secondary", value: "import"},
       {label: "Delete routine", cls: "danger", value: "del"},
       {label: "Cancel", cls: "ghost", value: null}]});
     if (a === "rename") { const n = await promptText("Rename routine", r.name, "Routine name", "Save"); if (n) { r.name = n; saveNow(); render(); } }
     else if (a === "current") { db.settings.currentRoutineId = r.id; saveNow(); go({name: "routines"}); toast(`Now on “${r.name}”`); }
     else if (a === "send") sendRoutine(r);
+    else if (a === "import") importSheet();
     else if (a === "del") ACTIONS.delroutine(el);
   },
   delroutine: async el => {
